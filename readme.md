@@ -385,6 +385,11 @@ If we don't support your language, please consider contributing! You can find mo
 | `number_precision` | Enforce the number of digits after the decimal point for `short` number format. Must be an integer between 0 and 2. Will be ignored for `long` number format. | integer (0, 1 or 2) | `null` |
 | `show` | Shows [additional items](#showing-additional-individual-stats) on stats card (i.e. `reviews`, `discussions_started`, `discussions_answered`, `prs_merged` or `prs_merged_percentage`). | string (comma-separated values) | `null` |
 | `commits_year` | Filters and counts only commits made in the specified year. | integer _(YYYY)_ | `<current year> (one year to date)` |
+| `include_orgs` | Also counts repositories of the organizations you are a member of when summing stars, and adds a per-organization breakdown of your contributions (commits, PRs, reviews, issues, stars). Requires a token with `read:org` scope. The breakdown is only returned via `&format=json`. | boolean | `false` |
+| `format` | When set to `json`, returns the raw stats (including the `include_orgs` per-organization breakdown) as JSON instead of the rendered SVG card. | enum (`svg`, `json`) | `svg` |
+
+> [!NOTE]
+> `include_orgs=true` with `ORGANIZATION_MEMBER` affiliation counts **every** repository of **every** organization you belong to, which can substantially increase your total star count and the number of API requests. Aggregate commit, PR, review and issue counts already include your organization contributions when your token has the right scopes (see [PAT scopes](#first-step-get-your-personal-access-token-pat)); `include_orgs` mainly adds organization-owned stars and the per-org breakdown.
 
 > [!WARNING]
 > Custom title should be URI-escaped, as specified in [Percent Encoding](https://en.wikipedia.org/wiki/Percent-encoding) (i.e: `Anurag's GitHub Stats` should become `Anurag%27s%20GitHub%20Stats`). You can use [urlencoder.org](https://www.urlencoder.org/) to help you do this automatically.
@@ -862,7 +867,11 @@ Selecting the right scopes for your token is important in case you want to displ
 * Scopes to select:
   * repo
   * read:user
+  * read:org _(only needed to count organization/private contributions, e.g. when using `include_orgs`)_
 * Click on `Generate token` and copy it.
+
+> [!NOTE]
+> To count private and organization contributions (commits, PRs, reviews, issues) you need a **classic** token with the `repo` and `read:org` scopes, and the [_Include private contributions on my profile_](https://docs.github.com/en/account-and-profile/setting-up-and-managing-your-github-profile/managing-contribution-settings-on-your-profile/showing-your-private-contributions-and-achievements-on-your-profile) setting enabled. Fine-grained tokens and `include_all_commits=true` only see public commits.
 
 #### Fine-grained token
 

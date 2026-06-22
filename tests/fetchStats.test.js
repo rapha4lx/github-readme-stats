@@ -90,6 +90,77 @@ const data_repo_zero_stars = {
   },
 };
 
+// Stats response used when organization repositories are requested. Includes
+// the repository `owner` field and repos owned by organizations.
+const data_stats_with_orgs = JSON.parse(JSON.stringify(data_stats));
+data_stats_with_orgs.data.user.login = "anuraghazra";
+data_stats_with_orgs.data.user.repositories.nodes = [
+  {
+    name: "test-repo-1",
+    owner: { login: "anuraghazra" },
+    stargazers: { totalCount: 100 },
+  },
+  {
+    name: "test-repo-2",
+    owner: { login: "anuraghazra" },
+    stargazers: { totalCount: 100 },
+  },
+  {
+    name: "test-repo-3",
+    owner: { login: "anuraghazra" },
+    stargazers: { totalCount: 100 },
+  },
+  {
+    name: "org-repo-1",
+    owner: { login: "test-org-1" },
+    stargazers: { totalCount: 40 },
+  },
+  {
+    name: "org-repo-2",
+    owner: { login: "test-org-2" },
+    stargazers: { totalCount: 25 },
+  },
+];
+data_stats_with_orgs.data.user.repositories.pageInfo = {
+  hasNextPage: false,
+  endCursor: "cursor",
+};
+
+// Organizations the user belongs to.
+const data_orgs = {
+  data: {
+    user: {
+      organizations: {
+        nodes: [
+          { id: "org-1", login: "test-org-1", name: "Test Org 1" },
+          { id: "org-2", login: "test-org-2", name: "Test Org 2" },
+        ],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      },
+    },
+  },
+};
+
+// Per-organization contribution counts (aliased by org index).
+const data_org_contributions = {
+  data: {
+    user: {
+      org0: {
+        totalCommitContributions: 30,
+        totalPullRequestContributions: 10,
+        totalPullRequestReviewContributions: 5,
+        totalIssueContributions: 3,
+      },
+      org1: {
+        totalCommitContributions: 12,
+        totalPullRequestContributions: 4,
+        totalPullRequestReviewContributions: 2,
+        totalIssueContributions: 1,
+      },
+    },
+  },
+};
+
 const error = {
   errors: [
     {
@@ -115,10 +186,27 @@ beforeEach(() => {
     ) {
       return [200, data_year2003];
     }
-    return [
-      200,
-      req.query.includes("totalCommitContributions") ? data_stats : data_repo,
-    ];
+    // Organizations list query.
+    if (req.query.includes("organizations(first")) {
+      return [200, data_orgs];
+    }
+    // Per-organization contributions breakdown query.
+    if (req.query.includes("contributionsCollection(organizationID")) {
+      return [200, data_org_contributions];
+    }
+    // Main stats query.
+    if (req.query.includes("totalCommitContributions")) {
+      return [
+        200,
+        req.variables &&
+        req.variables.ownerAffiliations &&
+        req.variables.ownerAffiliations.includes("ORGANIZATION_MEMBER")
+          ? data_stats_with_orgs
+          : data_stats,
+      ];
+    }
+    // Repositories pagination query.
+    return [200, data_repo];
   });
 });
 
@@ -503,5 +591,68 @@ describe("Test fetchStats", () => {
       totalDiscussionsAnswered: 0,
       rank,
     });
+  });
+
+  it("should include organization stars and a per-org breakdown when 'include_orgs' is true", async () => {
+    let stats = await fetchStats(
+      "anuraghazra",
+      false,
+      [],
+      false,
+      false,
+      false,
+      undefined,
+      true,
+    );
+    const rank = calculateRank({
+      all_commits: false,
+      commits: 100,
+      prs: 300,
+      reviews: 50,
+      issues: 200,
+      repos: 5,
+      stars: 365,
+      followers: 100,
+    });
+
+    expect(stats).toStrictEqual({
+      contributedTo: 61,
+      name: "Anurag Hazra",
+      totalCommits: 100,
+      totalIssues: 200,
+      totalPRs: 300,
+      totalPRsMerged: 0,
+      mergedPRsPercentage: 0,
+      totalReviews: 50,
+      totalStars: 365,
+      totalDiscussionsStarted: 0,
+      totalDiscussionsAnswered: 0,
+      rank,
+      organizations: [
+        {
+          login: "test-org-1",
+          name: "Test Org 1",
+          commits: 30,
+          prs: 10,
+          reviews: 5,
+          issues: 3,
+          stars: 40,
+        },
+        {
+          login: "test-org-2",
+          name: "Test Org 2",
+          commits: 12,
+          prs: 4,
+          reviews: 2,
+          issues: 1,
+          stars: 25,
+        },
+      ],
+    });
+  });
+
+  it("should not include the organizations breakdown when 'include_orgs' is false", async () => {
+    let stats = await fetchStats("anuraghazra");
+    expect(stats.organizations).toBeUndefined();
   });
 });

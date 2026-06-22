@@ -37,6 +37,15 @@ export type StatsData = {
   totalDiscussionsAnswered: number;
   contributedTo: number;
   rank: { level: string; percentile: number };
+  organizations?: {
+    login: string;
+    name: string;
+    commits: number;
+    prs: number;
+    reviews: number;
+    issues: number;
+    stars: number;
+  }[];
 };
 
 export type Lang = {

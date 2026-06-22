@@ -28,6 +28,8 @@ export default async (req, res) => {
     hide_rank,
     show_icons,
     include_all_commits,
+    include_orgs,
+    format,
     commits_year,
     line_height,
     title_color,
@@ -94,6 +96,7 @@ export default async (req, res) => {
       showStats.includes("discussions_started"),
       showStats.includes("discussions_answered"),
       parseInt(commits_year, 10),
+      parseBoolean(include_orgs),
     );
     const cacheSeconds = resolveCacheSeconds({
       requested: parseInt(cache_seconds, 10),
@@ -103,6 +106,13 @@ export default async (req, res) => {
     });
 
     setCacheHeaders(res, cacheSeconds);
+
+    // Return the raw stats (including the per-organization breakdown) as JSON
+    // when explicitly requested instead of the rendered SVG card.
+    if (format === "json") {
+      res.setHeader("Content-Type", "application/json");
+      return res.send(JSON.stringify(stats));
+    }
 
     return res.send(
       renderStatsCard(stats, {

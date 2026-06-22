@@ -15,10 +15,13 @@ dotenv.config();
 
 // GraphQL queries.
 const GRAPHQL_REPOS_FIELD = `
-  repositories(first: 100, ownerAffiliations: OWNER, orderBy: {direction: DESC, field: STARGAZERS}, after: $after) {
+  repositories(first: 100, ownerAffiliations: $ownerAffiliations, orderBy: {direction: DESC, field: STARGAZERS}, after: $after) {
     totalCount
     nodes {
       name
+      owner {
+        login
+      }
       stargazers {
         totalCount
       }
@@ -31,7 +34,7 @@ const GRAPHQL_REPOS_FIELD = `
 `;
 
 const GRAPHQL_REPOS_QUERY = `
-  query userInfo($login: String!, $after: String) {
+  query userInfo($login: String!, $after: String, $ownerAffiliations: [RepositoryAffiliation]) {
     user(login: $login) {
       ${GRAPHQL_REPOS_FIELD}
     }
@@ -39,7 +42,7 @@ const GRAPHQL_REPOS_QUERY = `
 `;
 
 const GRAPHQL_STATS_QUERY = `
-  query userInfo($login: String!, $after: String, $includeMergedPullRequests: Boolean!, $includeDiscussions: Boolean!, $includeDiscussionsAnswers: Boolean!, $startTime: DateTime = null) {
+  query userInfo($login: String!, $after: String, $ownerAffiliations: [RepositoryAffiliation], $includeMergedPullRequests: Boolean!, $includeDiscussions: Boolean!, $includeDiscussionsAnswers: Boolean!, $startTime: DateTime = null) {
     user(login: $login) {
       name
       login
@@ -78,6 +81,25 @@ const GRAPHQL_STATS_QUERY = `
   }
 `;
 
+// Query used to list the organizations a user belongs to.
+const GRAPHQL_ORGS_QUERY = `
+  query userOrgs($login: String!, $after: String) {
+    user(login: $login) {
+      organizations(first: 100, after: $after) {
+        nodes {
+          id
+          login
+          name
+        }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+      }
+    }
+  }
+`;
+
 /**
  * Stats fetcher object.
  *
@@ -107,6 +129,7 @@ const fetcher = (variables, token) => {
  * @param {boolean} variables.includeDiscussions Include discussions.
  * @param {boolean} variables.includeDiscussionsAnswers Include discussions answers.
  * @param {string|undefined} variables.startTime Time to start the count of total commits.
+ * @param {boolean} variables.includeOrgs Include repositories of organizations the user is a member of.
  * @returns {Promise<import('axios').AxiosResponse>} Axios response.
  *
  * @description This function supports multi-page fetching if the 'FETCH_MULTI_PAGE_STARS' environment variable is set to true.
@@ -117,6 +140,7 @@ const statsFetcher = async ({
   includeDiscussions,
   includeDiscussionsAnswers,
   startTime,
+  includeOrgs,
 }) => {
   let stats;
   let hasNextPage = true;
@@ -126,6 +150,9 @@ const statsFetcher = async ({
       login: username,
       first: 100,
       after: endCursor,
+      ownerAffiliations: includeOrgs
+        ? ["OWNER", "ORGANIZATION_MEMBER"]
+        : ["OWNER"],
       includeMergedPullRequests,
       includeDiscussions,
       includeDiscussionsAnswers,
@@ -213,6 +240,132 @@ const totalCommitsFetcher = async (username) => {
 };
 
 /**
+ * Organizations fetcher object.
+ *
+ * @param {object} variables Fetcher variables.
+ * @param {string} token GitHub token.
+ * @returns {Promise<import('axios').AxiosResponse>} Axios response.
+ */
+const orgsFetcher = (variables, token) => {
+  return request(
+    { query: GRAPHQL_ORGS_QUERY, variables },
+    { Authorization: `bearer ${token}` },
+  );
+};
+
+/**
+ * Build a single GraphQL query that fetches the user's contribution counts for
+ * each organization using aliased `contributionsCollection` fields.
+ *
+ * @param {Array<{id: string}>} orgs Organizations to query.
+ * @returns {string} GraphQL query.
+ */
+const buildOrgContributionsQuery = (orgs) => {
+  const params = orgs.map((_, i) => `$org${i}: ID!`).join(", ");
+  const fields = orgs
+    .map(
+      (_, i) => `
+      org${i}: contributionsCollection(organizationID: $org${i}) {
+        totalCommitContributions
+        totalPullRequestContributions
+        totalPullRequestReviewContributions
+        totalIssueContributions
+      }`,
+    )
+    .join("\n");
+  return `
+    query orgContributions($login: String!, ${params}) {
+      user(login: $login) {
+        ${fields}
+      }
+    }
+  `;
+};
+
+/**
+ * Fetch per-organization contribution statistics for a user.
+ *
+ * @param {string} username GitHub username.
+ * @returns {Promise<Array<{login: string, name: string, commits: number, prs: number, reviews: number, issues: number, stars: number}>>} Per-org stats (stars filled later from repositories).
+ *
+ * @description Contribution counts use the default `contributionsCollection`
+ * window (the past year), matching the behaviour of the aggregate commit and
+ * review counts.
+ */
+const orgStatsFetcher = async (username) => {
+  // Collect all organizations the user belongs to (paginated).
+  const orgs = [];
+  let hasNextPage = true;
+  let endCursor = null;
+  while (hasNextPage) {
+    const res = await retryer(orgsFetcher, {
+      login: username,
+      after: endCursor,
+    });
+    if (res.data.errors) {
+      logger.error(res.data.errors);
+      throw new CustomError(
+        wrapTextMultiline(
+          res.data.errors[0].message ||
+            "Could not fetch the user organizations.",
+          90,
+          1,
+        )[0],
+        CustomError.GRAPHQL_ERROR,
+      );
+    }
+    const organizations = res.data.data.user.organizations;
+    orgs.push(...organizations.nodes);
+    hasNextPage = organizations.pageInfo.hasNextPage;
+    endCursor = organizations.pageInfo.endCursor;
+  }
+
+  if (orgs.length === 0) {
+    return [];
+  }
+
+  // Fetch the per-org contribution counts in a single aliased query.
+  const variables = { login: username };
+  orgs.forEach((org, i) => {
+    variables[`org${i}`] = org.id;
+  });
+  const res = await retryer(
+    (vars, token) =>
+      request(
+        { query: buildOrgContributionsQuery(orgs), variables: vars },
+        { Authorization: `bearer ${token}` },
+      ),
+    variables,
+  );
+  if (res.data.errors) {
+    logger.error(res.data.errors);
+    throw new CustomError(
+      wrapTextMultiline(
+        res.data.errors[0].message ||
+          "Could not fetch the user organization contributions.",
+        90,
+        1,
+      )[0],
+      CustomError.GRAPHQL_ERROR,
+    );
+  }
+
+  const user = res.data.data.user;
+  return orgs.map((org, i) => {
+    const contributions = user[`org${i}`];
+    return {
+      login: org.login,
+      name: org.name || org.login,
+      commits: contributions.totalCommitContributions,
+      prs: contributions.totalPullRequestContributions,
+      reviews: contributions.totalPullRequestReviewContributions,
+      issues: contributions.totalIssueContributions,
+      stars: 0,
+    };
+  });
+};
+
+/**
  * Fetch stats for a given username.
  *
  * @param {string} username GitHub username.
@@ -222,6 +375,7 @@ const totalCommitsFetcher = async (username) => {
  * @param {boolean} include_discussions Include discussions.
  * @param {boolean} include_discussions_answers Include discussions answers.
  * @param {number|undefined} commits_year Year to count total commits
+ * @param {boolean} include_orgs Include statistics from the user's organizations.
  * @returns {Promise<import("./types").StatsData>} Stats data.
  */
 const fetchStats = async (
@@ -232,11 +386,13 @@ const fetchStats = async (
   include_discussions = false,
   include_discussions_answers = false,
   commits_year,
+  include_orgs = false,
 ) => {
   if (!username) {
     throw new MissingParamError(["username"]);
   }
 
+  /** @type {import("./types").StatsData} */
   const stats = {
     name: "",
     totalPRs: 0,
@@ -258,6 +414,7 @@ const fetchStats = async (
     includeDiscussions: include_discussions,
     includeDiscussionsAnswers: include_discussions_answers,
     startTime: commits_year ? `${commits_year}-01-01T00:00:00Z` : undefined,
+    includeOrgs: include_orgs,
   });
 
   // Catch GraphQL errors.
@@ -321,6 +478,27 @@ const fetchStats = async (
     .reduce((prev, curr) => {
       return prev + curr.stargazers.totalCount;
     }, 0);
+
+  // Build a per-organization breakdown of the user's contributions.
+  if (include_orgs) {
+    const orgStats = await orgStatsFetcher(username);
+
+    // Attribute repository stars to their owning organization, honoring the
+    // same exclusion list used for the aggregate star count.
+    const starsByOrg = {};
+    for (const repo of user.repositories.nodes) {
+      const owner = repo.owner?.login;
+      if (!owner || owner === user.login || repoToHide.has(repo.name)) {
+        continue;
+      }
+      starsByOrg[owner] = (starsByOrg[owner] || 0) + repo.stargazers.totalCount;
+    }
+
+    stats.organizations = orgStats.map((org) => ({
+      ...org,
+      stars: starsByOrg[org.login] || 0,
+    }));
+  }
 
   stats.rank = calculateRank({
     all_commits: include_all_commits,
